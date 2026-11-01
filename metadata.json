@@ -1,0 +1,6 @@
+{
+  "name": "PixelForge – Classic Image Editor",
+  "description": "A fast, lightweight browser-based image editor inspired by Adobe Photoshop 7.0 with layers, selection tools, painting, retouching, editable text and shapes, adjustments, and filters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
