@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --ps-bg: #808080;
+    --ps-surface: #D4D0C8;
+    --ps-surface-light: #ECE9D8;
+    --ps-highlight: #FFFFFF;
+    --ps-shadow: #808080;
+    --ps-dark-shadow: #404040;
+    --ps-navy: #0A246A;
+    --ps-navy-light: #3A6EA5;
+    --ps-text: #111111;
+    --ps-text-muted: #505050;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 11px;
+    color: var(--ps-text);
+    background-color: var(--ps-bg);
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Classic Photoshop 7.0 Bevel Styles */
+.ps-bevel-out {
+  background-color: #D4D0C8;
+  border-top: 1px solid #FFFFFF;
+  border-left: 1px solid #FFFFFF;
+  border-right: 1px solid #404040;
+  border-bottom: 1px solid #404040;
+  box-shadow: inset -1px -1px 0px #808080, inset 1px 1px 0px #ECE9D8;
+}
+
+.ps-bevel-in {
+  background-color: #FFFFFF;
+  border-top: 1px solid #808080;
+  border-left: 1px solid #808080;
+  border-right: 1px solid #FFFFFF;
+  border-bottom: 1px solid #FFFFFF;
+  box-shadow: inset 1px 1px 0px #404040;
+}
+
+.ps-panel-well {
+  background-color: #C4C0B8;
+  border-top: 1px solid #808080;
+  border-left: 1px solid #808080;
+  border-right: 1px solid #FFFFFF;
+  border-bottom: 1px solid #FFFFFF;
+}
+
+.ps-btn {
+  background-color: #D4D0C8;
+  border-top: 1px solid #FFFFFF;
+  border-left: 1px solid #FFFFFF;
+  border-right: 1px solid #404040;
+  border-bottom: 1px solid #404040;
+  box-shadow: inset -1px -1px 0px #808080;
+  color: #111111;
+}
+
+.ps-btn:hover:not(:disabled) {
+  background-color: #DFDCD5;
+}
+
+.ps-btn:active:not(:disabled),
+.ps-btn-active {
+  background-color: #EBE8E2;
+  border-top: 1px solid #404040;
+  border-left: 1px solid #404040;
+  border-right: 1px solid #FFFFFF;
+  border-bottom: 1px solid #FFFFFF;
+  box-shadow: inset 1px 1px 0px #808080;
+}
+
+.ps-titlebar {
+  background: linear-gradient(90deg, #0A246A 0%, #3A6EA5 100%);
+  color: #FFFFFF;
+}
+
+.ps-palette-header {
+  background: linear-gradient(180deg, #E8E5DE 0%, #C8C4BC 100%);
+  border-top: 1px solid #FFFFFF;
+  border-bottom: 1px solid #808080;
+}
+
+.ps-checkerboard {
+  background-color: #FFFFFF;
+  background-image:
+    linear-gradient(45deg, #CCCCCC 25%, transparent 25%),
+    linear-gradient(-45deg, #CCCCCC 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #CCCCCC 75%),
+    linear-gradient(-45deg, transparent 75%, #CCCCCC 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Custom compact scrollbars for PS7 feel */
+::-webkit-scrollbar {
+  width: 13px;
+  height: 13px;
+}
+
+::-webkit-scrollbar-track {
+  background: #C4C0B8;
+  border-left: 1px solid #808080;
+  border-top: 1px solid #808080;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D4D0C8;
+  border-top: 1px solid #FFFFFF;
+  border-left: 1px solid #FFFFFF;
+  border-right: 1px solid #404040;
+  border-bottom: 1px solid #404040;
+}
