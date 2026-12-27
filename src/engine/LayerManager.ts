@@ -111,6 +111,8 @@ export class LayerManager {
     docWidth: number,
     docHeight: number
   ): Layer {
+    // A line may be perfectly horizontal or vertical; padding its box would slant it
+    const minSize = shapeData.shapeType === 'line' ? 0 : 8;
     const layer: Layer = {
       id: this.createId(),
       name,
@@ -120,8 +122,8 @@ export class LayerManager {
       opacity: 100,
       x: Math.round(x),
       y: Math.round(y),
-      width: Math.max(8, Math.round(width)),
-      height: Math.max(8, Math.round(height)),
+      width: Math.max(minSize, Math.round(width)),
+      height: Math.max(minSize, Math.round(height)),
       rotation: 0,
       shapeData: { ...shapeData },
     };
@@ -155,6 +157,13 @@ export class LayerManager {
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity / 100));
+
+    // Previews of text/shape layers are rasterized at document size with rotation already applied
+    if (overrideCanvas && (layer.type === 'text' || layer.type === 'shape')) {
+      ctx.drawImage(overrideCanvas, 0, 0);
+      ctx.restore();
+      return;
+    }
 
     const cx = layer.x + layer.width / 2;
     const cy = layer.y + layer.height / 2;
@@ -203,8 +212,8 @@ export class LayerManager {
       } else if (sd.shapeType === 'circle') {
         ctx.ellipse(x + w / 2, y + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2);
       } else if (sd.shapeType === 'line') {
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + w, y + h);
+        ctx.moveTo(x, sd.lineRising ? y + h : y);
+        ctx.lineTo(x + w, sd.lineRising ? y : y + h);
       }
 
       if (sd.fillEnabled && sd.shapeType !== 'line') {
@@ -226,7 +235,7 @@ export class LayerManager {
     canvas.width = docWidth;
     canvas.height = docHeight;
     const ctx = canvas.getContext('2d')!;
-    this.renderLayerToContext(ctx, { ...layer, opacity: 100 });
+    this.renderLayerToContext(ctx, { ...layer, visible: true, opacity: 100 });
     const rasterized: Layer = {
       id: layer.id,
       name: layer.name,

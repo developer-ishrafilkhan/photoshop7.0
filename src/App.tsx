@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AdjustmentValues,
   ClipboardData,
@@ -160,6 +161,8 @@ export default function App() {
 
   const activeDocRef = useRef(activeDoc);
   activeDocRef.current = activeDoc;
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
 
   // Update a specific document by ID without pushing history
   const updateDocumentByIdLive = useCallback(
@@ -215,11 +218,39 @@ export default function App() {
     [commitDocumentByIdChange]
   );
 
-  // Background Autosave to IndexedDB ONLY when updatedAt changes
+  const saveDocument = useCallback(async (doc: EditorDocument) => {
+    await ExportManager.saveProjectToIndexedDB(doc);
+    // Edits made while saving keep the document marked as unsaved
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === doc.id && d.updatedAt === doc.updatedAt ? { ...d, isDirty: false } : d
+      )
+    );
+  }, []);
+
+  const handleSaveProject = useCallback(async () => {
+    try {
+      await saveDocument(activeDocRef.current);
+      setAutosaveStatus('Saved to IndexedDB');
+      setStatusMessage('Project saved locally to IndexedDB');
+    } catch {
+      setAutosaveStatus('Save failed');
+      setStatusMessage('Could not save: browser storage is full or blocked');
+    }
+  }, [saveDocument]);
+
+  // Background autosave of every edited document, 2.5s after the last committed change
+  const unsavedKey = documents
+    .filter((d) => d.isDirty)
+    .map((d) => `${d.id}:${d.updatedAt}`)
+    .join('|');
   useEffect(() => {
+    if (!unsavedKey) return;
     const timer = setTimeout(async () => {
       try {
-        await ExportManager.saveProjectToIndexedDB(activeDocRef.current);
+        for (const doc of documentsRef.current.filter((d) => d.isDirty)) {
+          await saveDocument(doc);
+        }
         const timeStr = new Date().toLocaleTimeString([], {
           hour: '2-digit',
           minute: '2-digit',
@@ -227,46 +258,89 @@ export default function App() {
         });
         setAutosaveStatus(`Autosaved ${timeStr}`);
       } catch {
-        // Ignore IndexedDB quota errors silently
+        setAutosaveStatus('Autosave failed');
       }
     }, 2500);
     return () => clearTimeout(timer);
-  }, [activeDoc.updatedAt, activeDoc.id]);
+  }, [unsavedKey, saveDocument]);
 
-  // Undo / Redo / History Jump
-  const handleUndo = useCallback(async () => {
-    const cur = activeDocRef.current;
-    if (cur.historyIndex <= 0) return;
-    const restored = await HistoryManager.restoreEntry(cur, cur.historyIndex - 1);
-    if (restored) {
-      setDocuments((prev) =>
-        prev.map((d) => (d.id === cur.id ? restored : d))
-      );
-      setStatusMessage(`Undo: ${cur.history[cur.historyIndex].label}`);
-    }
-  }, []);
+  // Undo / Redo / History Jump. Restoring is async, so steps run one after another.
+  const historyQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const goToHistory = useCallback(
+    (getIndex: (doc: EditorDocument) => number, describe: (doc: EditorDocument, index: number) => string) => {
+      const docId = activeDocRef.current.id;
+      historyQueueRef.current = historyQueueRef.current
+        .then(async () => {
+          const cur = documentsRef.current.find((d) => d.id === docId);
+          if (!cur) return;
+          const index = getIndex(cur);
+          const restored = await HistoryManager.restoreEntry(cur, index);
+          if (!restored) return;
+          flushSync(() => {
+            setDocuments((prev) =>
+              prev.map((d) =>
+                d.id === docId ? { ...restored, zoom: d.zoom, panX: d.panX, panY: d.panY } : d
+              )
+            );
+            setStatusMessage(describe(cur, index));
+          });
+        })
+        .catch(() => setStatusMessage('Could not restore history step'));
+    },
+    []
+  );
 
-  const handleRedo = useCallback(async () => {
-    const cur = activeDocRef.current;
-    if (cur.historyIndex >= cur.history.length - 1) return;
-    const restored = await HistoryManager.restoreEntry(cur, cur.historyIndex + 1);
-    if (restored) {
-      setDocuments((prev) =>
-        prev.map((d) => (d.id === cur.id ? restored : d))
-      );
-      setStatusMessage(`Redo: ${restored.history[restored.historyIndex].label}`);
-    }
-  }, []);
+  const handleUndo = useCallback(() => {
+    goToHistory(
+      (d) => d.historyIndex - 1,
+      (d) => `Undo: ${d.history[d.historyIndex].label}`
+    );
+  }, [goToHistory]);
 
-  const handleJumpToHistory = useCallback(async (index: number) => {
-    const cur = activeDocRef.current;
-    const restored = await HistoryManager.restoreEntry(cur, index);
-    if (restored) {
-      setDocuments((prev) =>
-        prev.map((d) => (d.id === cur.id ? restored : d))
+  const handleRedo = useCallback(() => {
+    goToHistory(
+      (d) => d.historyIndex + 1,
+      (d, i) => `Redo: ${d.history[i].label}`
+    );
+  }, [goToHistory]);
+
+  const handleJumpToHistory = useCallback(
+    (index: number) => {
+      goToHistory(
+        () => index,
+        (d, i) => `History: ${d.history[i].label}`
       );
-      setStatusMessage(`History: ${restored.history[index].label}`);
-    }
+    },
+    [goToHistory]
+  );
+
+  // Opacity changes live while dragging; record one history step when the drag ends
+  const handleCommitOpacity = useCallback(
+    (id: string) => {
+      const cur = activeDocRef.current;
+      const before = cur.history[cur.historyIndex]?.layers.find((l) => l.id === id);
+      const now = cur.layers.find((l) => l.id === id);
+      if (!before || !now || before.opacity === now.opacity) return;
+      commitDocumentChange('Layer Opacity', (prev) => prev);
+    },
+    [commitDocumentChange]
+  );
+
+  // A crop box belongs to the document it was drawn on
+  useEffect(() => setCropRect(null), [activeDocId]);
+
+  // Dropping a file outside the canvas must not make the browser leave the editor
+  useEffect(() => {
+    const keepPage = (e: DragEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA') e.preventDefault();
+    };
+    window.addEventListener('dragover', keepPage, true);
+    window.addEventListener('drop', keepPage, true);
+    return () => {
+      window.removeEventListener('dragover', keepPage, true);
+      window.removeEventListener('drop', keepPage, true);
+    };
   }, []);
 
   // Selection Operations
@@ -347,12 +421,16 @@ export default function App() {
         ? SelectionEngine.getSelectionBounds(mask, activeDoc.width, activeDoc.height)
         : merged || !activeLayer
           ? { x: 0, y: 0, width: activeDoc.width, height: activeDoc.height }
-          : {
-              x: Math.max(0, activeLayer.x),
-              y: Math.max(0, activeLayer.y),
-              width: Math.min(activeDoc.width, activeLayer.width),
-              height: Math.min(activeDoc.height, activeLayer.height),
-            };
+          : (() => {
+              const x = Math.max(0, Math.floor(activeLayer.x));
+              const y = Math.max(0, Math.floor(activeLayer.y));
+              return {
+                x,
+                y,
+                width: Math.min(activeDoc.width, Math.ceil(activeLayer.x + activeLayer.width)) - x,
+                height: Math.min(activeDoc.height, Math.ceil(activeLayer.y + activeLayer.height)) - y,
+              };
+            })();
 
       if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
 
@@ -831,6 +909,10 @@ export default function App() {
   const handleMergeDown = useCallback(() => {
     const idx = activeDoc.layers.findIndex((l) => l.id === activeDoc.activeLayerId);
     if (idx <= 0) return;
+    if (!activeDoc.layers[idx].visible || !activeDoc.layers[idx - 1].visible) {
+      setStatusMessage('Merge Down needs both layers visible');
+      return;
+    }
 
     commitDocumentChange('Merge Down', (prev) => {
       const topLayer = prev.layers[idx];
@@ -1180,15 +1262,15 @@ export default function App() {
         setPreviewOverride(null);
         return;
       }
-      const rasterized =
-        activeLayer.canvas ||
-        LayerManager.rasterizeLayer(activeLayer, activeDoc.width, activeDoc.height).canvas!;
+      const base = activeLayer.canvas
+        ? activeLayer
+        : LayerManager.rasterizeLayer(activeLayer, activeDoc.width, activeDoc.height);
       const previewCanvas = ImageProcessor.applyAdjustments(
-        rasterized,
+        base.canvas!,
         values,
         activeDoc.selectionMask,
-        activeLayer.x,
-        activeLayer.y,
+        base.x,
+        base.y,
         activeDoc.width,
         activeDoc.height
       );
@@ -1241,16 +1323,16 @@ export default function App() {
         setPreviewOverride(null);
         return;
       }
-      const rasterized =
-        activeLayer.canvas ||
-        LayerManager.rasterizeLayer(activeLayer, activeDoc.width, activeDoc.height).canvas!;
+      const base = activeLayer.canvas
+        ? activeLayer
+        : LayerManager.rasterizeLayer(activeLayer, activeDoc.width, activeDoc.height);
       const previewCanvas = ImageProcessor.applyFilter(
-        rasterized,
+        base.canvas!,
         filterType,
         intensity,
         activeDoc.selectionMask,
-        activeLayer.x,
-        activeLayer.y,
+        base.x,
+        base.y,
         activeDoc.width,
         activeDoc.height
       );
@@ -1348,13 +1430,46 @@ export default function App() {
     if (remaining.length <= 1) setIsSplitView(false);
   }, [documents, activeDoc.id]);
 
+  const isDialogOpen =
+    showNewDocDialog ||
+    showResizeDialog ||
+    showRotateDialog ||
+    showAdjustmentsDialog ||
+    activeFilterDialog !== null ||
+    showExportDialog ||
+    showRecentProjectsDialog ||
+    showHelpDialog;
+
+  const closeDialogs = useCallback(() => {
+    setShowNewDocDialog(false);
+    setShowResizeDialog(false);
+    setShowRotateDialog(false);
+    setShowAdjustmentsDialog(false);
+    setActiveFilterDialog(null);
+    setShowExportDialog(false);
+    setShowRecentProjectsDialog(false);
+    setShowHelpDialog(false);
+    setPreviewOverride(null);
+  }, []);
+
   // Complete Adobe Photoshop 7.0 Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // An open dialog owns the keyboard; shortcuts must not edit the document behind it
+      if (isDialogOpen) {
+        if (e.key === 'Escape') closeDialogs();
+        return;
+      }
+
       const target = e.target as HTMLElement;
+      // Sliders, checkboxes and color wells keep focus after use but take no typed text
+      const isNonTextInput =
+        target instanceof HTMLInputElement &&
+        ['range', 'checkbox', 'radio', 'color'].includes(target.type);
+      if (isNonTextInput && e.key.startsWith('Arrow')) return;
       if (
         target &&
-        (target.tagName === 'INPUT' ||
+        ((target.tagName === 'INPUT' && !isNonTextInput) ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
@@ -1472,7 +1587,7 @@ export default function App() {
         } else if (key === 'w') {
           e.preventDefault();
           handleCloseActiveTab();
-        } else if (key === 's' && e.altKey) {
+        } else if ((key === 's' || e.code === 'KeyS') && e.altKey) {
           e.preventDefault();
           setShowExportDialog(true);
         } else if (key === 's' && e.shiftKey) {
@@ -1481,10 +1596,7 @@ export default function App() {
           setStatusMessage('Exported .pxf project file');
         } else if (key === 's') {
           e.preventDefault();
-          ExportManager.saveProjectToIndexedDB(activeDocRef.current).then(() => {
-            setAutosaveStatus('Saved to IndexedDB');
-            setStatusMessage('Project saved locally to IndexedDB');
-          });
+          handleSaveProject();
         } else if ((key === 'z' && e.shiftKey) || key === 'y') {
           e.preventDefault();
           handleRedo();
@@ -1659,7 +1771,7 @@ export default function App() {
           }));
           setStatusMessage(`Tool Opacity: ${pct}%`);
         } else if (activeLayer && !activeLayer.locked) {
-          updateActiveDocumentLive((prev) => ({
+          commitDocumentChange('Layer Opacity', (prev) => ({
             ...prev,
             layers: prev.layers.map((l) =>
               l.id === activeLayer.id ? { ...l, opacity: pct } : l
@@ -1765,10 +1877,12 @@ export default function App() {
     activeTool,
     activeLayer,
     cropRect,
+    isDialogOpen,
+    closeDialogs,
+    handleSaveProject,
     foregroundColor,
     backgroundColor,
     commitDocumentChange,
-    updateActiveDocumentLive,
     handleUndo,
     handleRedo,
     handleSelectAll,
@@ -1847,11 +1961,7 @@ export default function App() {
           setShowRecentProjectsDialog(true);
         }}
         onImportProjectFile={() => projectInputRef.current?.click()}
-        onSaveProject={async () => {
-          await ExportManager.saveProjectToIndexedDB(activeDoc);
-          setAutosaveStatus('Saved to IndexedDB');
-          setStatusMessage('Saved project to IndexedDB');
-        }}
+        onSaveProject={handleSaveProject}
         onExportProjectFile={() => ExportManager.exportProjectFile(activeDoc)}
         onExportImage={() => setShowExportDialog(true)}
         onCloseActiveTab={handleCloseActiveTab}
@@ -2257,6 +2367,7 @@ export default function App() {
                   ),
                 }))
               }
+              onCommitOpacity={handleCommitOpacity}
               onRenameLayer={(id, newName) =>
                 commitDocumentChange('Rename Layer', (prev) => ({
                   ...prev,

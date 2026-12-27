@@ -1,7 +1,29 @@
 import { CropRect, EditorDocument, Layer } from '../types/editor';
 import { LayerManager } from '../engine/LayerManager';
 
+/** Largest canvas side we create; browsers fail or run out of memory far beyond this. */
+export const MAX_DOCUMENT_SIDE = 8192;
+
+/**
+ * Pixels as they were when a stroke began, plus the strongest brush coverage each pixel
+ * has received since. Blending from these keeps overlapping dabs from exceeding the
+ * chosen opacity.
+ */
+export interface StrokeBuffer {
+  base: ImageData;
+  coverage: Float32Array;
+}
+
 export class DrawingTools {
+  static beginStroke(layer: Layer): StrokeBuffer | null {
+    if (!layer.canvas) return null;
+    const { width, height } = layer.canvas;
+    return {
+      base: layer.canvas.getContext('2d')!.getImageData(0, 0, width, height),
+      coverage: new Float32Array(width * height),
+    };
+  }
+
   static hexToRgba(hex: string, alpha = 255): [number, number, number, number] {
     const clean = hex.replace('#', '');
     const r = parseInt(clean.substring(0, 2), 16) || 0;
@@ -16,6 +38,7 @@ export class DrawingTools {
    */
   static drawStrokeSegment(
     layer: Layer,
+    stroke: StrokeBuffer,
     fromX: number,
     fromY: number,
     toX: number,
@@ -56,6 +79,7 @@ export class DrawingTools {
       const cy = localFromY + dy * t;
       this.stampDab(
         ctx,
+        stroke,
         cx,
         cy,
         radius,
@@ -76,6 +100,7 @@ export class DrawingTools {
 
   static stampDab(
     ctx: CanvasRenderingContext2D,
+    stroke: StrokeBuffer,
     cx: number,
     cy: number,
     radius: number,
@@ -106,8 +131,7 @@ export class DrawingTools {
     const data = imgData.data;
     const hardRatio = mode === 'pencil' ? 1.0 : Math.max(0.05, Math.min(1, hardness / 100));
 
-    // Scale down per-dab alpha slightly for smooth continuous strokes so overlapping dabs don't immediately saturate low opacity
-    const dabFlow = mode === 'pencil' ? alpha : Math.min(1, alpha * 0.45 + (alpha > 0.95 ? 0.55 : 0));
+    const base = stroke.base.data;
 
     for (let py = 0; py < ph; py++) {
       const canvasY = minY + py;
@@ -137,20 +161,23 @@ export class DrawingTools {
           coverage = Math.max(0, Math.min(1, coverage));
         }
 
-        const effAlpha = coverage * dabFlow;
-        if (effAlpha <= 0) continue;
+        const layerIdx = canvasY * w + canvasX;
+        if (coverage <= stroke.coverage[layerIdx]) continue;
+        stroke.coverage[layerIdx] = coverage;
 
+        const effAlpha = coverage * alpha;
         const idx = (py * pw + px) * 4;
+        const b0 = layerIdx * 4;
         if (mode === 'eraser') {
-          data[idx + 3] = Math.max(0, Math.round(data[idx + 3] * (1 - effAlpha)));
+          data[idx + 3] = Math.max(0, Math.round(base[b0 + 3] * (1 - effAlpha)));
         } else {
           // Alpha composite source-over
-          const dstA = data[idx + 3] / 255;
+          const dstA = base[b0 + 3] / 255;
           const outA = effAlpha + dstA * (1 - effAlpha);
           if (outA > 0) {
-            data[idx] = Math.round((r * effAlpha + data[idx] * dstA * (1 - effAlpha)) / outA);
-            data[idx + 1] = Math.round((g * effAlpha + data[idx + 1] * dstA * (1 - effAlpha)) / outA);
-            data[idx + 2] = Math.round((b * effAlpha + data[idx + 2] * dstA * (1 - effAlpha)) / outA);
+            data[idx] = Math.round((r * effAlpha + base[b0] * dstA * (1 - effAlpha)) / outA);
+            data[idx + 1] = Math.round((g * effAlpha + base[b0 + 1] * dstA * (1 - effAlpha)) / outA);
+            data[idx + 2] = Math.round((b * effAlpha + base[b0 + 2] * dstA * (1 - effAlpha)) / outA);
             data[idx + 3] = Math.round(outA * 255);
           }
         }
@@ -161,11 +188,29 @@ export class DrawingTools {
   }
 
   /**
-   * Clone Stamp dab: copies pixels from sourceCanvas at (srcX, srcY) onto target layer at (dstX, dstY).
+   * Calls `stamp` at evenly spaced points so fast pointer movement leaves no gaps.
+   */
+  static forEachDab(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    spacing: number,
+    stamp: (x: number, y: number) => void
+  ) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(toX - fromX, toY - fromY) / spacing));
+    for (let i = 1; i <= steps; i++) {
+      stamp(fromX + ((toX - fromX) * i) / steps, fromY + ((toY - fromY) * i) / steps);
+    }
+  }
+
+  /**
+   * Clone Stamp dab: copies pixels from the source image at (srcX, srcY) onto target layer at (dstX, dstY).
    */
   static stampCloneDab(
     targetLayer: Layer,
-    sourceCanvas: HTMLCanvasElement,
+    stroke: StrokeBuffer,
+    source: ImageData,
     srcCenterX: number,
     srcCenterY: number,
     dstCenterX: number,
@@ -179,7 +224,6 @@ export class DrawingTools {
   ) {
     if (!targetLayer.canvas) return;
     const dstCtx = targetLayer.canvas.getContext('2d')!;
-    const srcCtx = sourceCanvas.getContext('2d')!;
 
     const radius = Math.max(1, size / 2);
     const localDstX = dstCenterX - targetLayer.x;
@@ -196,12 +240,13 @@ export class DrawingTools {
 
     const dstDataObj = dstCtx.getImageData(minX, minY, pw, ph);
     const dstData = dstDataObj.data;
-    const srcFullData = srcCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height).data;
-    const sw = sourceCanvas.width;
-    const sh = sourceCanvas.height;
+    const base = stroke.base.data;
+    const srcFullData = source.data;
+    const sw = source.width;
+    const sh = source.height;
 
     const hardRatio = Math.max(0.05, Math.min(1, hardness / 100));
-    const alpha = Math.max(0.05, Math.min(1, opacity / 100)) * 0.6;
+    const alpha = Math.max(0.01, Math.min(1, opacity / 100));
 
     for (let py = 0; py < ph; py++) {
       const canvasY = minY + py;
@@ -237,6 +282,10 @@ export class DrawingTools {
           coverage = 1 - (dist - radius * hardRatio) / Math.max(0.001, radius * (1 - hardRatio));
         }
 
+        const layerIdx = canvasY * targetLayer.canvas.width + canvasX;
+        if (coverage <= stroke.coverage[layerIdx]) continue;
+        stroke.coverage[layerIdx] = coverage;
+
         const sIdx = (sampleY * sw + sampleX) * 4;
         const sr = srcFullData[sIdx];
         const sg = srcFullData[sIdx + 1];
@@ -245,12 +294,13 @@ export class DrawingTools {
         if (sa <= 0) continue;
 
         const dIdx = (py * pw + px) * 4;
-        const dstA = dstData[dIdx + 3] / 255;
+        const b0 = layerIdx * 4;
+        const dstA = base[b0 + 3] / 255;
         const outA = sa + dstA * (1 - sa);
         if (outA > 0) {
-          dstData[dIdx] = Math.round((sr * sa + dstData[dIdx] * dstA * (1 - sa)) / outA);
-          dstData[dIdx + 1] = Math.round((sg * sa + dstData[dIdx + 1] * dstA * (1 - sa)) / outA);
-          dstData[dIdx + 2] = Math.round((sb * sa + dstData[dIdx + 2] * dstA * (1 - sa)) / outA);
+          dstData[dIdx] = Math.round((sr * sa + base[b0] * dstA * (1 - sa)) / outA);
+          dstData[dIdx + 1] = Math.round((sg * sa + base[b0 + 1] * dstA * (1 - sa)) / outA);
+          dstData[dIdx + 2] = Math.round((sb * sa + base[b0 + 2] * dstA * (1 - sa)) / outA);
           dstData[dIdx + 3] = Math.round(outA * 255);
         }
       }
@@ -519,8 +569,9 @@ export class DrawingTools {
     newWidth: number,
     newHeight: number
   ): EditorDocument {
-    const nw = Math.max(1, Math.round(newWidth));
-    const nh = Math.max(1, Math.round(newHeight));
+    const limit = Math.min(1, MAX_DOCUMENT_SIDE / Math.max(newWidth, newHeight));
+    const nw = Math.max(1, Math.round(newWidth * limit));
+    const nh = Math.max(1, Math.round(newHeight * limit));
     const scaleX = nw / doc.width;
     const scaleY = nh / doc.height;
 
@@ -557,12 +608,13 @@ export class DrawingTools {
         updated.thumbnailUrl = LayerManager.generateThumbnail(updated, nw, nh);
         return updated;
       } else {
+        const minSize = layer.shapeData?.shapeType === 'line' ? 0 : 4;
         const updated: Layer = {
           ...layer,
           x: Math.round(layer.x * scaleX),
           y: Math.round(layer.y * scaleY),
-          width: Math.max(4, Math.round(layer.width * scaleX)),
-          height: Math.max(4, Math.round(layer.height * scaleY)),
+          width: Math.max(minSize, Math.round(layer.width * scaleX)),
+          height: Math.max(minSize, Math.round(layer.height * scaleY)),
         };
         updated.thumbnailUrl = LayerManager.generateThumbnail(updated, nw, nh);
         return updated;
@@ -582,10 +634,12 @@ export class DrawingTools {
    * Rotates the entire document (90 CW, 90 CCW, 180, or custom angle).
    */
   static rotateDocument(doc: EditorDocument, angleDegrees: number): EditorDocument {
-    const norm = ((angleDegrees % 360) + 360) % 360;
-    const swapDims = norm === 90 || norm === 270;
-    const nw = swapDims ? doc.height : doc.width;
-    const nh = swapDims ? doc.width : doc.height;
+    // Grow the canvas to the rotated bounds so no corner is cut off
+    const rad = (angleDegrees * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const nw = Math.max(1, Math.round(Math.abs(doc.width * cos) + Math.abs(doc.height * sin)));
+    const nh = Math.max(1, Math.round(Math.abs(doc.width * sin) + Math.abs(doc.height * cos)));
 
     const newLayers: Layer[] = doc.layers.map((layer) => {
       if ((layer.type === 'background' || layer.type === 'raster') && layer.canvas) {
@@ -613,8 +667,13 @@ export class DrawingTools {
         updated.thumbnailUrl = LayerManager.generateThumbnail(updated, nw, nh);
         return updated;
       } else {
+        // Orbit the layer center around the document center
+        const dx = layer.x + layer.width / 2 - doc.width / 2;
+        const dy = layer.y + layer.height / 2 - doc.height / 2;
         const updated: Layer = {
           ...layer,
+          x: Math.round(nw / 2 + dx * cos - dy * sin - layer.width / 2),
+          y: Math.round(nh / 2 + dx * sin + dy * cos - layer.height / 2),
           rotation: (layer.rotation + angleDegrees) % 360,
         };
         updated.thumbnailUrl = LayerManager.generateThumbnail(updated, nw, nh);
@@ -674,6 +733,11 @@ export class DrawingTools {
           ...layer,
           x: nextX,
           y: nextY,
+          rotation: -layer.rotation,
+          shapeData:
+            layer.shapeData?.shapeType === 'line'
+              ? { ...layer.shapeData, lineRising: !layer.shapeData.lineRising }
+              : layer.shapeData,
         };
         updated.thumbnailUrl = LayerManager.generateThumbnail(updated, doc.width, doc.height);
         return updated;

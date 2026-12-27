@@ -39,6 +39,8 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
   const activeHex = target === 'fg' ? foregroundColor : backgroundColor;
   const setActiveHex = target === 'fg' ? onChangeForeground : onChangeBackground;
   const rgb = hexToRgb(activeHex);
+  // Partial text while typing; null shows the current color
+  const [hexDraft, setHexDraft] = useState<string | null>(null);
 
   return (
     <section className="ps-bevel-out flex flex-col shrink-0">
@@ -108,14 +110,16 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
             <span className="text-[10px] text-[#404040]">Hex:</span>
             <input
               type="text"
-              value={activeHex}
+              value={hexDraft ?? activeHex}
               maxLength={7}
               onChange={(e) => {
                 const val = e.target.value.toUpperCase();
-                if (/^#[0-9A-F]{6}$/.test(val)) {
-                  setActiveHex(val);
+                setHexDraft(val);
+                if (/^#?[0-9A-F]{6}$/.test(val)) {
+                  setActiveHex(val.startsWith('#') ? val : `#${val}`);
                 }
               }}
+              onBlur={() => setHexDraft(null)}
               className="ps-bevel-in w-20 px-1.5 py-0.5 text-[10px] font-mono-num"
             />
           </div>
