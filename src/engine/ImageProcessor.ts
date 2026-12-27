@@ -237,16 +237,17 @@ export class ImageProcessor {
           for (let y = by; y < maxY; y++) {
             for (let x = bx; x < maxX; x++) {
               const i = (y * w + x) * 4;
-              rSum += src[i];
-              gSum += src[i + 1];
-              bSum += src[i + 2];
-              aSum += src[i + 3];
+              const alpha = src[i + 3];
+              rSum += src[i] * alpha;
+              gSum += src[i + 1] * alpha;
+              bSum += src[i + 2] * alpha;
+              aSum += alpha;
               count++;
             }
           }
-          const rAvg = Math.round(rSum / count);
-          const gAvg = Math.round(gSum / count);
-          const bAvg = Math.round(bSum / count);
+          const rAvg = aSum > 0 ? Math.round(rSum / aSum) : 0;
+          const gAvg = aSum > 0 ? Math.round(gSum / aSum) : 0;
+          const bAvg = aSum > 0 ? Math.round(bSum / aSum) : 0;
           const aAvg = Math.round(aSum / count);
 
           for (let y = by; y < maxY; y++) {
@@ -263,8 +264,8 @@ export class ImageProcessor {
       }
     } else if (filterType === 'gaussian-blur') {
       const radius = Math.max(1, Math.round((intensity / 100) * 16));
-      const temp = new Uint8ClampedArray(src.length);
-      temp.set(src);
+      // Holds alpha-premultiplied color, so transparent pixels do not darken edges
+      const temp = new Float32Array(src.length);
 
       // Horizontal pass
       for (let y = 0; y < h; y++) {
@@ -278,10 +279,11 @@ export class ImageProcessor {
             const nx = Math.min(w - 1, Math.max(0, x + k));
             const weight = radius + 1 - Math.abs(k);
             const idx = (y * w + nx) * 4;
-            r += src[idx] * weight;
-            g += src[idx + 1] * weight;
-            b += src[idx + 2] * weight;
-            a += src[idx + 3] * weight;
+            const alphaWeight = src[idx + 3] * weight;
+            r += src[idx] * alphaWeight;
+            g += src[idx + 1] * alphaWeight;
+            b += src[idx + 2] * alphaWeight;
+            a += alphaWeight;
             wSum += weight;
           }
           const outIdx = (y * w + x) * 4;
@@ -312,9 +314,9 @@ export class ImageProcessor {
             wSum += weight;
           }
           const outIdx = (y * w + x) * 4;
-          dst[outIdx] = r / wSum;
-          dst[outIdx + 1] = g / wSum;
-          dst[outIdx + 2] = b / wSum;
+          dst[outIdx] = a > 0 ? r / a : 0;
+          dst[outIdx + 1] = a > 0 ? g / a : 0;
+          dst[outIdx + 2] = a > 0 ? b / a : 0;
           dst[outIdx + 3] = a / wSum;
         }
       }
@@ -332,16 +334,17 @@ export class ImageProcessor {
             const nx = Math.min(w - 1, Math.max(0, x + d));
             const ny = Math.min(h - 1, Math.max(0, y + Math.round(d * 0.35)));
             const idx = (ny * w + nx) * 4;
-            r += src[idx];
-            g += src[idx + 1];
-            b += src[idx + 2];
-            a += src[idx + 3];
+            const alpha = src[idx + 3];
+            r += src[idx] * alpha;
+            g += src[idx + 1] * alpha;
+            b += src[idx + 2] * alpha;
+            a += alpha;
             count++;
           }
           const outIdx = (y * w + x) * 4;
-          dst[outIdx] = r / count;
-          dst[outIdx + 1] = g / count;
-          dst[outIdx + 2] = b / count;
+          dst[outIdx] = a > 0 ? r / a : 0;
+          dst[outIdx + 1] = a > 0 ? g / a : 0;
+          dst[outIdx + 2] = a > 0 ? b / a : 0;
           dst[outIdx + 3] = a / count;
         }
       }

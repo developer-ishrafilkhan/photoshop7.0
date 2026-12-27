@@ -46,6 +46,8 @@ export interface ShapeLayerData {
   stroke: string;
   strokeWidth: number;
   cornerRadius: number;
+  /** Lines only: true when the line runs bottom-left to top-right inside its bounds. */
+  lineRising?: boolean;
 }
 
 export interface Layer {
