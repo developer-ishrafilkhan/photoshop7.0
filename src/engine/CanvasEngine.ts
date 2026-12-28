@@ -1,5 +1,4 @@
-import * as fabric from 'fabric';
-import { EditorDocument, Layer } from '../types/editor';
+import { EditorDocument } from '../types/editor';
 import { LayerManager } from './LayerManager';
 
 export class CanvasEngine {
@@ -46,73 +45,6 @@ export class CanvasEngine {
     const ctx = c.getContext('2d')!;
     this.compositeDocument(ctx, doc, previewOverride, backgroundColor);
     return c;
-  }
-
-  /**
-   * Uses Fabric.js StaticCanvas to render high-precision vector/text objects when rasterizing or exporting if needed.
-   */
-  static renderVectorLayerWithFabric(
-    layer: Layer,
-    docWidth: number,
-    docHeight: number
-  ): HTMLCanvasElement {
-    const el = document.createElement('canvas');
-    el.width = docWidth;
-    el.height = docHeight;
-    const fCanvas = new fabric.StaticCanvas(el, {
-      width: docWidth,
-      height: docHeight,
-      renderOnAddRemove: false,
-    });
-
-    if (layer.type === 'text' && layer.textData) {
-      const td = layer.textData;
-      const textObj = new fabric.FabricText(td.text || 'Text', {
-        left: layer.x,
-        top: layer.y,
-        fontFamily: td.fontFamily,
-        fontSize: td.fontSize,
-        fontWeight: td.fontWeight,
-        fontStyle: td.fontStyle,
-        fill: td.color,
-        textAlign: td.textAlign,
-        angle: layer.rotation,
-      });
-      fCanvas.add(textObj);
-    } else if (layer.type === 'shape' && layer.shapeData) {
-      const sd = layer.shapeData;
-      if (sd.shapeType === 'rect' || sd.shapeType === 'rounded-rect') {
-        const rect = new fabric.Rect({
-          left: layer.x,
-          top: layer.y,
-          width: layer.width,
-          height: layer.height,
-          fill: sd.fillEnabled ? sd.fill : 'transparent',
-          stroke: sd.stroke,
-          strokeWidth: sd.strokeWidth,
-          rx: sd.shapeType === 'rounded-rect' ? sd.cornerRadius : 0,
-          ry: sd.shapeType === 'rounded-rect' ? sd.cornerRadius : 0,
-          angle: layer.rotation,
-        });
-        fCanvas.add(rect);
-      } else if (sd.shapeType === 'circle') {
-        const ellipse = new fabric.Ellipse({
-          left: layer.x,
-          top: layer.y,
-          rx: layer.width / 2,
-          ry: layer.height / 2,
-          fill: sd.fillEnabled ? sd.fill : 'transparent',
-          stroke: sd.stroke,
-          strokeWidth: sd.strokeWidth,
-          angle: layer.rotation,
-        });
-        fCanvas.add(ellipse);
-      }
-    }
-
-    fCanvas.renderAll();
-    fCanvas.dispose();
-    return el;
   }
 
   /**
