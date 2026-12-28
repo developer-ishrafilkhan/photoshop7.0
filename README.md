@@ -18,3 +18,7 @@ Then open http://localhost:3000.
 ## Deployment
 
 Every push to `main` is type-checked, built and published to GitHub Pages by `.github/workflows/deploy.yml`.
+
+## Credits
+
+Made by [Larwell](https://larwell.com/).

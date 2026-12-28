@@ -2458,6 +2458,15 @@ export default function App() {
           </span>
           <span className="text-[#808080]">·</span>
           <span className="text-[#404040]">{statusMessage}</span>
+          <span className="text-[#808080]">·</span>
+          <a
+            href="https://larwell.com/"
+            target="_blank"
+            rel="noopener"
+            className="text-[#0A246A] underline whitespace-nowrap"
+          >
+            Made by Larwell
+          </a>
         </div>
       </footer>
 
