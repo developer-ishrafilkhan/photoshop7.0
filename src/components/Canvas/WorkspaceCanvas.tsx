@@ -8,7 +8,7 @@ import {
 } from '../../types/editor';
 import { CanvasEngine } from '../../engine/CanvasEngine';
 import { SelectionEngine } from '../../engine/SelectionEngine';
-import { DrawingTools } from '../../tools/DrawingTools';
+import { DrawingTools, StrokeBuffer } from '../../tools/DrawingTools';
 import { ImageProcessor } from '../../engine/ImageProcessor';
 import { LayerManager } from '../../engine/LayerManager';
 
@@ -182,7 +182,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     startPanY: number;
     lassoPoints: { x: number; y: number }[];
     cloneOffset: { dx: number; dy: number } | null;
-    cloneSnapshot: HTMLCanvasElement | null;
+    cloneSnapshot: ImageData | null;
+    stroke: StrokeBuffer | null;
+    changed: boolean;
     transformHandle: DragHandle;
     targetLayerId: string | null;
     initialLayerState: {
@@ -191,6 +193,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       width: number;
       height: number;
       rotation: number;
+      fontSize?: number;
     } | null;
     selectionMoveBaseCanvas: HTMLCanvasElement | null;
     selectionMoveFloatingCanvas: HTMLCanvasElement | null;
@@ -210,6 +213,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     lassoPoints: [],
     cloneOffset: null,
     cloneSnapshot: null,
+    stroke: null,
+    changed: false,
     transformHandle: null,
     targetLayerId: null,
     initialLayerState: null,
@@ -218,6 +223,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     selectionMoveInitialMask: null,
     selectionMoveIsCopy: false,
   });
+
+  // Aligned clone stamping keeps one source offset until a new source point is picked
+  const cloneAlignRef = useRef<{
+    source: ToolOptions['cloneSource'];
+    offset: { dx: number; dy: number };
+  } | null>(null);
 
   // Track Spacebar for panning
   useEffect(() => {
@@ -773,12 +784,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     inter.selectionMoveFloatingCanvas = floatCanvas;
     inter.selectionMoveInitialMask = new Uint8Array(mask);
     inter.selectionMoveIsCopy = isCopy;
+    inter.changed = false;
     return true;
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     onActivateDoc?.();
-    if (inlineTextEdit) return;
+    if (inlineTextEdit || e.button === 2) return;
     const coords = screenToDocCoords(e.clientX, e.clientY);
     const inter = interactionRef.current;
 
@@ -861,7 +873,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (!targetLayer || targetLayer.locked) return;
 
+      inter.changed = false;
       if (e.altKey && handle === 'move') {
+        inter.changed = true;
         const dup = LayerManager.duplicateLayer(targetLayer, doc.width, doc.height, 0, 0);
         const targetId = targetLayer.id;
         onUpdateDocumentLive((prev) => {
@@ -894,6 +908,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         width: targetLayer.width,
         height: targetLayer.height,
         rotation: targetLayer.rotation,
+        fontSize: targetLayer.textData?.fontSize,
       };
       return;
     }
@@ -930,6 +945,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
     // 6. Text Tool
     if (activeTool === 'text') {
+      // Keep the browser from moving focus to the page, which would close the editor at once
+      e.preventDefault();
       const clickedTextLayer = [...doc.layers]
         .reverse()
         .find(
@@ -1084,14 +1101,24 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       inter.startDocY = coords.y;
       inter.lastDocX = coords.x;
       inter.lastDocY = coords.y;
-      inter.cloneOffset = {
-        dx: options.cloneSource.x - coords.x,
-        dy: options.cloneSource.y - coords.y,
-      };
-      inter.cloneSnapshot = CanvasEngine.getCompositedCanvas(doc);
+      const aligned = cloneAlignRef.current;
+      inter.cloneOffset =
+        options.cloneAligned && aligned?.source === options.cloneSource
+          ? aligned.offset
+          : {
+              dx: options.cloneSource.x - coords.x,
+              dy: options.cloneSource.y - coords.y,
+            };
+      cloneAlignRef.current = { source: options.cloneSource, offset: inter.cloneOffset };
+      inter.cloneSnapshot = CanvasEngine.getCompositedCanvas(doc)
+        .getContext('2d')!
+        .getImageData(0, 0, doc.width, doc.height);
+      inter.stroke = DrawingTools.beginStroke(activeLayer);
+      if (!inter.stroke) return;
 
       DrawingTools.stampCloneDab(
         activeLayer,
+        inter.stroke,
         inter.cloneSnapshot,
         coords.x + inter.cloneOffset.dx,
         coords.y + inter.cloneOffset.dy,
@@ -1143,9 +1170,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       inter.startDocY = coords.y;
       inter.lastDocX = coords.x;
       inter.lastDocY = coords.y;
+      inter.stroke = DrawingTools.beginStroke(activeLayer);
+      if (!inter.stroke) return;
 
       DrawingTools.drawStrokeSegment(
         activeLayer,
+        inter.stroke,
         coords.x,
         coords.y,
         coords.x,
@@ -1175,7 +1205,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMouseMove = (e: Pick<MouseEvent, 'clientX' | 'clientY'>) => {
     const coords = screenToDocCoords(e.clientX, e.clientY);
     mouseDocPosRef.current = coords;
     drawRulers();
@@ -1208,6 +1238,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     ) {
       const dx = Math.round(coords.x - inter.startDocX);
       const dy = Math.round(coords.y - inter.startDocY);
+      if (dx !== 0 || dy !== 0) inter.changed = true;
       const targetLayer = doc.layers.find((l) => l.id === inter.targetLayerId);
       if (targetLayer && targetLayer.canvas) {
         const ctx = targetLayer.canvas.getContext('2d')!;
@@ -1230,10 +1261,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return;
     }
 
-    if (inter.mode === 'paint' && activeLayer) {
+    if (inter.mode === 'paint' && activeLayer && inter.stroke) {
       if (activeTool === 'brush' || activeTool === 'pencil' || activeTool === 'eraser') {
         DrawingTools.drawStrokeSegment(
           activeLayer,
+          inter.stroke,
           inter.lastDocX,
           inter.lastDocY,
           coords.x,
@@ -1266,20 +1298,36 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return;
     }
 
-    if (inter.mode === 'clone' && activeLayer && inter.cloneOffset && inter.cloneSnapshot) {
-      DrawingTools.stampCloneDab(
-        activeLayer,
-        inter.cloneSnapshot,
-        coords.x + inter.cloneOffset.dx,
-        coords.y + inter.cloneOffset.dy,
+    if (
+      inter.mode === 'clone' &&
+      activeLayer &&
+      inter.cloneOffset &&
+      inter.cloneSnapshot &&
+      inter.stroke
+    ) {
+      const { cloneOffset, cloneSnapshot, stroke } = inter;
+      DrawingTools.forEachDab(
+        inter.lastDocX,
+        inter.lastDocY,
         coords.x,
         coords.y,
-        options.brushSize,
-        options.brushHardness,
-        options.brushOpacity,
-        doc.selectionMask,
-        doc.width,
-        doc.height
+        Math.max(1, options.brushSize * 0.12),
+        (x, y) =>
+          DrawingTools.stampCloneDab(
+            activeLayer,
+            stroke,
+            cloneSnapshot,
+            x + cloneOffset.dx,
+            y + cloneOffset.dy,
+            x,
+            y,
+            options.brushSize,
+            options.brushHardness,
+            options.brushOpacity,
+            doc.selectionMask,
+            doc.width,
+            doc.height
+          )
       );
       inter.lastDocX = coords.x;
       inter.lastDocY = coords.y;
@@ -1288,18 +1336,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
 
     if (inter.mode === 'retouch' && activeLayer?.canvas) {
-      ImageProcessor.applyLocalBlurOrSharpenDab(
-        activeLayer.canvas.getContext('2d')!,
-        coords.x - activeLayer.x,
-        coords.y - activeLayer.y,
-        options.brushSize / 2,
-        activeTool === 'blur-tool' ? 'blur' : 'sharpen',
-        options.retouchStrength,
-        doc.selectionMask,
-        activeLayer.x,
-        activeLayer.y,
-        doc.width,
-        doc.height
+      const ctx = activeLayer.canvas.getContext('2d')!;
+      DrawingTools.forEachDab(
+        inter.lastDocX,
+        inter.lastDocY,
+        coords.x,
+        coords.y,
+        Math.max(2, options.brushSize * 0.25),
+        (x, y) =>
+          ImageProcessor.applyLocalBlurOrSharpenDab(
+            ctx,
+            x - activeLayer.x,
+            y - activeLayer.y,
+            options.brushSize / 2,
+            activeTool === 'blur-tool' ? 'blur' : 'sharpen',
+            options.retouchStrength,
+            doc.selectionMask,
+            activeLayer.x,
+            activeLayer.y,
+            doc.width,
+            doc.height
+          )
       );
       inter.lastDocX = coords.x;
       inter.lastDocY = coords.y;
@@ -1315,16 +1372,31 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
 
     if (inter.mode === 'crop-create') {
-      const x = Math.min(inter.startDocX, Math.max(0, Math.min(doc.width, coords.x)));
-      const y = Math.min(inter.startDocY, Math.max(0, Math.min(doc.height, coords.y)));
-      const w = Math.abs(Math.max(0, Math.min(doc.width, coords.x)) - inter.startDocX);
-      let h = Math.abs(Math.max(0, Math.min(doc.height, coords.y)) - inter.startDocY);
+      const endX = Math.max(0, Math.min(doc.width, coords.x));
+      const endY = Math.max(0, Math.min(doc.height, coords.y));
+      const toLeft = endX < inter.startDocX;
+      const toTop = endY < inter.startDocY;
+      let w = Math.abs(endX - inter.startDocX);
+      let h = Math.abs(endY - inter.startDocY);
 
       if (options.cropAspectRatio !== 'free' && w > 0) {
         const [rw, rh] = options.cropAspectRatio.split(':').map(Number);
-        h = Math.min(doc.height - y, Math.round((w * rh) / rw));
+        h = (w * rh) / rw;
+        // Shrink both sides together when the box would leave the document
+        const maxH = toTop ? inter.startDocY : doc.height - inter.startDocY;
+        if (h > maxH) {
+          h = maxH;
+          w = (h * rw) / rh;
+        }
       }
-      onChangeCropRect({ x, y, width: Math.max(4, w), height: Math.max(4, h) });
+      w = Math.max(4, w);
+      h = Math.max(4, h);
+      onChangeCropRect({
+        x: Math.max(0, toLeft ? inter.startDocX - w : inter.startDocX),
+        y: Math.max(0, toTop ? inter.startDocY - h : inter.startDocY),
+        width: w,
+        height: h,
+      });
       return;
     }
 
@@ -1334,11 +1406,34 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const init = inter.initialLayerState;
       const tId = inter.targetLayerId;
       const h = inter.transformHandle;
+      if (Math.round(dx) !== 0 || Math.round(dy) !== 0) inter.changed = true;
 
       onUpdateDocumentLive((prev) => ({
         ...prev,
         layers: prev.layers.map((l) => {
           if (l.id !== tId) return l;
+          const minSize = l.shapeData?.shapeType === 'line' ? 0 : 8;
+
+          // Text has no free width/height: scale the font and anchor the opposite edge
+          if (l.textData && init.fontSize && h && h !== 'move') {
+            const sx = (init.width + (h.includes('w') ? -dx : dx)) / init.width;
+            const sy = (init.height + (h.includes('n') ? -dy : dy)) / init.height;
+            const scale = h === 'e' || h === 'w' ? sx : h === 'n' || h === 's' ? sy : Math.max(sx, sy);
+            const textData = {
+              ...l.textData,
+              fontSize: Math.max(6, Math.min(1000, Math.round(init.fontSize * scale))),
+            };
+            const bounds = LayerManager.measureTextBounds(textData);
+            return {
+              ...l,
+              textData,
+              x: h.includes('w') ? Math.round(init.x + init.width - bounds.width) : init.x,
+              y: h.includes('n') ? Math.round(init.y + init.height - bounds.height) : init.y,
+              width: bounds.width,
+              height: bounds.height,
+            };
+          }
+
           if (h === 'move') {
             return {
               ...l,
@@ -1348,12 +1443,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           } else if (h === 'se') {
             return {
               ...l,
-              width: Math.max(8, Math.round(init.width + dx)),
-              height: Math.max(8, Math.round(init.height + dy)),
+              width: Math.max(minSize, Math.round(init.width + dx)),
+              height: Math.max(minSize, Math.round(init.height + dy)),
             };
           } else if (h === 'nw') {
-            const nw = Math.max(8, Math.round(init.width - dx));
-            const nh = Math.max(8, Math.round(init.height - dy));
+            const nw = Math.max(minSize, Math.round(init.width - dx));
+            const nh = Math.max(minSize, Math.round(init.height - dy));
             return {
               ...l,
               x: Math.round(init.x + (init.width - nw)),
@@ -1362,8 +1457,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               height: nh,
             };
           } else if (h === 'ne') {
-            const nw = Math.max(8, Math.round(init.width + dx));
-            const nh = Math.max(8, Math.round(init.height - dy));
+            const nw = Math.max(minSize, Math.round(init.width + dx));
+            const nh = Math.max(minSize, Math.round(init.height - dy));
             return {
               ...l,
               y: Math.round(init.y + (init.height - nh)),
@@ -1371,8 +1466,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               height: nh,
             };
           } else if (h === 'sw') {
-            const nw = Math.max(8, Math.round(init.width - dx));
-            const nh = Math.max(8, Math.round(init.height + dy));
+            const nw = Math.max(minSize, Math.round(init.width - dx));
+            const nh = Math.max(minSize, Math.round(init.height + dy));
             return {
               ...l,
               x: Math.round(init.x + (init.width - nw)),
@@ -1382,10 +1477,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           } else if (h === 'e') {
             return {
               ...l,
-              width: Math.max(8, Math.round(init.width + dx)),
+              width: Math.max(minSize, Math.round(init.width + dx)),
             };
           } else if (h === 'w') {
-            const nw = Math.max(8, Math.round(init.width - dx));
+            const nw = Math.max(minSize, Math.round(init.width - dx));
             return {
               ...l,
               x: Math.round(init.x + (init.width - nw)),
@@ -1394,10 +1489,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           } else if (h === 's') {
             return {
               ...l,
-              height: Math.max(8, Math.round(init.height + dy)),
+              height: Math.max(minSize, Math.round(init.height + dy)),
             };
           } else if (h === 'n') {
-            const nh = Math.max(8, Math.round(init.height - dy));
+            const nh = Math.max(minSize, Math.round(init.height - dy));
             return {
               ...l,
               y: Math.round(init.y + (init.height - nh)),
@@ -1414,7 +1509,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     inter.lastDocY = coords.y;
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMouseUp = (e: Pick<MouseEvent, 'shiftKey' | 'altKey'>) => {
     const inter = interactionRef.current;
     if (!inter.active) return;
     const mode = inter.mode;
@@ -1431,6 +1526,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       inter.selectionMoveBaseCanvas = null;
       inter.selectionMoveFloatingCanvas = null;
       inter.selectionMoveInitialMask = null;
+      if (!inter.changed) return;
       onCommitDocumentChange(
         inter.selectionMoveIsCopy ? 'Duplicate & Move Selection' : 'Move Selection',
         (prev) => ({
@@ -1467,6 +1563,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
 
     if (mode === 'layer-transform' && inter.targetLayerId) {
+      if (!inter.changed) return; // plain click only selects the layer
       const tLayer = doc.layers.find((l) => l.id === inter.targetLayerId);
       if (tLayer) {
         if (inter.transformHandle !== 'move') {
@@ -1610,17 +1707,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
 
     if (mode === 'shape') {
-      const x = Math.min(inter.startDocX, inter.lastDocX);
-      const y = Math.min(inter.startDocY, inter.lastDocY);
-      const w = Math.max(16, Math.abs(inter.lastDocX - inter.startDocX));
-      const h = Math.max(16, Math.abs(inter.lastDocY - inter.startDocY));
+      const isLine = options.shapeType === 'line';
+      const dx = inter.lastDocX - inter.startDocX;
+      const dy = inter.lastDocY - inter.startDocY;
+      if (isLine && Math.hypot(dx, dy) < 2) return;
+      const minSize = isLine ? 0 : 16;
 
       const shapeLayer = LayerManager.createShapeLayer(
         `${options.shapeType.toUpperCase()} Shape`,
-        options.shapeType === 'line' ? inter.startDocX : x,
-        options.shapeType === 'line' ? inter.startDocY : y,
-        options.shapeType === 'line' ? inter.lastDocX - inter.startDocX : w,
-        options.shapeType === 'line' ? inter.lastDocY - inter.startDocY : h,
+        Math.min(inter.startDocX, inter.lastDocX),
+        Math.min(inter.startDocY, inter.lastDocY),
+        Math.max(minSize, Math.abs(dx)),
+        Math.max(minSize, Math.abs(dy)),
         {
           shapeType: options.shapeType,
           fill: options.shapeFill || foregroundColor,
@@ -1628,6 +1726,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           stroke: options.shapeStroke,
           strokeWidth: options.shapeStrokeWidth,
           cornerRadius: options.shapeCornerRadius,
+          lineRising: isLine && dx * dy < 0,
         },
         doc.width,
         doc.height
@@ -1641,10 +1740,31 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   };
 
+  // Keep following a drag that leaves the canvas, and finish it wherever the button is released
+  const dragHandlersRef = useRef({ handleMouseMove, handleMouseUp });
+  dragHandlersRef.current = { handleMouseMove, handleMouseUp };
+  useEffect(() => {
+    const isOutsideDrag = (e: MouseEvent) =>
+      interactionRef.current.active && !containerRef.current?.contains(e.target as Node);
+    const onMove = (e: MouseEvent) => {
+      if (isOutsideDrag(e)) dragHandlersRef.current.handleMouseMove(e);
+    };
+    const onUp = (e: MouseEvent) => {
+      if (isOutsideDrag(e)) dragHandlersRef.current.handleMouseUp(e);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
   const commitInlineText = () => {
     if (!inlineTextEdit) return;
     const { layerId, text } = inlineTextEdit;
     setInlineTextEdit(null);
+    if (doc.layers.find((l) => l.id === layerId)?.textData?.text === text) return;
 
     onCommitDocumentChange('Edit Text Layer', (prev) => ({
       ...prev,
@@ -1742,10 +1862,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           </div>
           <canvas
             ref={topRulerRef}
+            style={{ width: availW }}
             className="absolute top-0 left-[20px] h-[20px] border-b border-[#404040] z-10 pointer-events-none"
           />
           <canvas
             ref={leftRulerRef}
+            style={{ height: availH }}
             className="absolute top-[20px] left-0 w-[20px] border-r border-[#404040] z-10 pointer-events-none"
           />
         </>
@@ -1797,13 +1919,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         {inlineTextEdit && (
           <textarea
             autoFocus
+            onFocus={(e) => e.currentTarget.select()}
             value={inlineTextEdit.text}
             onChange={(e) =>
               setInlineTextEdit({ ...inlineTextEdit, text: e.target.value })
             }
             onBlur={commitInlineText}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' || (e.key === 'Enter' && e.ctrlKey)) {
+              if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
                 commitInlineText();
               }
             }}

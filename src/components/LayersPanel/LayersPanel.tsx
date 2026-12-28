@@ -22,6 +22,7 @@ interface LayersPanelProps {
   onToggleVisibility: (id: string) => void;
   onToggleLock: (id: string) => void;
   onChangeOpacity: (id: string, opacity: number) => void;
+  onCommitOpacity: (id: string) => void;
   onRenameLayer: (id: string, newName: string) => void;
   onReorderLayers: (fromIndex: number, toIndex: number) => void;
   onNewLayer: () => void;
@@ -40,6 +41,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   onToggleVisibility,
   onToggleLock,
   onChangeOpacity,
+  onCommitOpacity,
   onRenameLayer,
   onReorderLayers,
   onNewLayer,
@@ -64,8 +66,9 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   };
 
   const commitRename = (id: string) => {
-    if (editName.trim()) {
-      onRenameLayer(id, editName.trim());
+    const name = editName.trim();
+    if (name && name !== layers.find((l) => l.id === id)?.name) {
+      onRenameLayer(id, name);
     }
     setEditingId(null);
   };
@@ -91,6 +94,9 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
             onChange={(e) => {
               if (activeLayer) onChangeOpacity(activeLayer.id, Number(e.target.value));
             }}
+            onPointerUp={() => activeLayer && onCommitOpacity(activeLayer.id)}
+            onKeyUp={() => activeLayer && onCommitOpacity(activeLayer.id)}
+            onBlur={() => activeLayer && onCommitOpacity(activeLayer.id)}
             className="w-20 accent-[#0A246A]"
           />
           <span className="w-8 text-right font-mono-num text-[10px]">

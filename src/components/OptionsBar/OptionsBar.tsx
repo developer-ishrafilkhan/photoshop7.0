@@ -101,7 +101,7 @@ export const OptionsBar: React.FC<OptionsBarProps> = ({
       {(activeTool === 'move' || activeTool === 'transform') && (
         <div className="flex items-center gap-3 text-[11px]">
           <span className="text-[#404040]">
-            Drag canvas to move active layer. Use corner handles to resize or rotate.
+            Drag canvas to move active layer. Use the handles to resize.
           </span>
           {activeLayer && (
             <div className="flex items-center gap-2 font-mono-num">
