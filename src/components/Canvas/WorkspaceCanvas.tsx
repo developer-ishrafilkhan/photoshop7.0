@@ -316,7 +316,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, [showRulers, onUpdateDocumentLive, onActivateDoc]);
 
-  // Composite main display canvas ONLY when document layers/dimensions or previewOverride change
+  // Composite main display canvas ONLY when document layers/dimensions, previewOverride or the edited text layer change
+  const editingLayerId = inlineTextEdit?.layerId;
   useEffect(() => {
     const canvas = displayCanvasRef.current;
     if (!canvas) return;
@@ -325,8 +326,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       canvas.height = doc.height;
     }
     const ctx = canvas.getContext('2d')!;
-    CanvasEngine.compositeDocument(ctx, doc, previewOverride);
-  }, [doc.width, doc.height, doc.layers, previewOverride]);
+    // The inline editor shows the text being edited, so don't also draw its layer underneath
+    const visibleDoc = editingLayerId
+      ? { ...doc, layers: doc.layers.filter((l) => l.id !== editingLayerId) }
+      : doc;
+    CanvasEngine.compositeDocument(ctx, visibleDoc, previewOverride);
+  }, [doc.width, doc.height, doc.layers, previewOverride, editingLayerId]);
 
   // Draw Rulers
   const drawRulers = useCallback(() => {
