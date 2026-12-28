@@ -74,7 +74,7 @@ export const DocumentTabs: React.FC<DocumentTabsProps> = ({
                   }
                 }
                 if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  onSelectDoc(doc.id);
+                  onDropFilesNewTab(e.dataTransfer.files);
                 }
               }}
               title="Click to switch tab, or drag & drop any layer here from another tab"
